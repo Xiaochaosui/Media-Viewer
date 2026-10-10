@@ -31,6 +31,7 @@ import argparse
 import errno
 import hashlib
 import hmac
+import ipaddress
 import json
 import mimetypes
 import os
@@ -1192,6 +1193,57 @@ def lan_ips() -> list[str]:
     return sorted(i for i in ips
                   if not i.startswith("127.") and not i.startswith("172.17.")
                   and not i.startswith("172.18.") and i != "0.0.0.0")
+
+
+TS_CGNAT_RE = re.compile(r"\b(100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])"
+                         r"\.\d{1,3}\.\d{1,3})\b")
+
+
+def _tailscale_addr_ok(s: str) -> bool:
+    """是不是一个合法的、落在 100.64.0.0/10 里的 Tailscale IPv4。"""
+    try:
+        return ipaddress.IPv4Address(s) in ipaddress.IPv4Network("100.64.0.0/10")
+    except Exception:
+        return False
+
+
+def tailscale_ips() -> list[str]:
+    """本机的 Tailscale 地址（没装 / 没登录就返回空）。
+
+    优先问 tailscale CLI；CLI 不在 PATH 里（macOS 的 App Store 版就是这样，
+    只有 /Applications/Tailscale.app/Contents/MacOS/Tailscale）就退回去翻网卡 ——
+    Tailscale 的 IPv4 一定落在 CGNAT 段 100.64.0.0/10 里。
+    这个函数只用来打一行提示，任何一步失败都只是少打一行，绝不拖累启动。
+    """
+    exes = ["tailscale"]
+    if IS_MAC:
+        exes.append("/Applications/Tailscale.app/Contents/MacOS/Tailscale")
+    if IS_WIN:
+        exes.append(r"C:\Program Files\Tailscale\tailscale.exe")
+    for exe in exes:
+        try:
+            r = subprocess.run([exe, "ip", "-4"], capture_output=True, text=True,
+                               timeout=2)
+            # App Store 版在 launchd 这种后台上下文里连不上 GUI 时，会把
+            # 「The Tailscale GUI failed to start: ...」打到 stdout 上，退出码还是 0。
+            # 所以不能信 stdout，得逐行验成合法地址才算数。
+            if r.returncode == 0:
+                found = [ln.strip() for ln in (r.stdout or "").splitlines()
+                         if _tailscale_addr_ok(ln.strip())]
+                if found:
+                    return sorted(set(found))
+        except Exception:
+            continue
+    ips: set[str] = set()
+    try:                                   # 兜底：直接在网卡信息里找 100.64/10
+        r = subprocess.run(["ipconfig"] if IS_WIN else ["ifconfig"],
+                           capture_output=True, text=True, timeout=2)
+        if r.returncode == 0:
+            ips.update(s for s in TS_CGNAT_RE.findall(r.stdout or "")
+                       if _tailscale_addr_ok(s))
+    except Exception:
+        pass
+    return sorted(ips)
 
 
 def ufw_enabled() -> bool:
@@ -3183,9 +3235,26 @@ class Handler(BaseHTTPRequestHandler):
                       "或者改动素材目录里的文件。想看请在浏览器里播放，想存下来请用「下载」"
                       "（支持批量下载原图 / 原视频）。")
 
+    @staticmethod
+    def _loopback(ip: str) -> bool:
+        return bool(ip) and (ip == "::1" or ip.startswith("127."))
+
     def _client_local(self) -> bool:
         ip = (self.client_address[0] if self.client_address else "") or ""
-        return ip in ("127.0.0.1", "::1", "::ffff:127.0.0.1") or ip.startswith("127.")
+        if not self._loopback(ip):
+            return False
+        # 本机反向代理（tailscale serve / funnel）后面才坐着真正的客户端。
+        # 只有当直接对端就是 loopback（即确实经过了本机代理）才认 X-Forwarded-For，
+        # 否则局域网客户端随便塞个头就能把自己伪装成本机。
+        # Go 的 ReverseProxy 是「追加」真实来源，所以最后一跳才是代理看到的对端，
+        # 客户端自己伪造的那些在前头 —— 只取最后一段。
+        fwd = (self.headers.get("X-Forwarded-For") or "").strip()
+        if fwd:
+            real = fwd.split(",")[-1].strip()
+            if real.lower().startswith("::ffff:"):
+                real = real[7:]
+            return self._loopback(real)
+        return True
 
     def _cookie(self, name: str) -> str:
         raw = self.headers.get("Cookie") or ""
@@ -4927,13 +4996,19 @@ def main(argv: list[str] | None = None) -> int:
                 print("             http://%s:%d/" % (extra_ip, port))
         else:
             print("  局域网   : 没检测到局域网 IP，用 `ip addr` 自己看一下")
+        ts_ips = tailscale_ips()
+        if ts_ips:
+            print("  Tailscale: http://%s:%d/   ← 不在同一个 Wi-Fi 也能开（客户端要登录同一 tailnet）"
+                  % (ts_ips[0], port))
+            for extra_ip in ts_ips[1:]:
+                print("             http://%s:%d/" % (extra_ip, port))
         print("  别的机器 : 能浏览 / 搜索 / 在浏览器里播放（服务器实时转码）/ 批量下载原图原视频")
         print("             不能在别的机器上弹本机程序（VLC、看图工具）或移动文件 ——")
         print("             这些动作的落点是你这台电脑的桌面。")
         print("  只读模式 : 想让别的机器「改目录 / 重新扫描」，用带口令的网址（口令 %s）：" % token)
-        if ips:
+        for host_ip in (ips[:1] + ts_ips[:1]):
             print("             http://%s:%d/?t=%s"
-                  % (ips[0], port, urllib.parse.quote(token, safe="")))
+                  % (host_ip, port, urllib.parse.quote(token, safe="")))
         if IS_MAC:
             print("  防火墙   : macOS 若开着防火墙，系统设置 → 网络 → 防火墙 → 选项里")
             print("             允许 Python 接受传入连接；首次运行时系统也会弹窗问一次。")
