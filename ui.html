@@ -61,6 +61,10 @@
   .btn:hover{background:var(--bg4);color:var(--fg)}
   .btn.primary{background:var(--accent2);border-color:var(--accent2);color:#fff}
   .btn.primary:hover{background:var(--accent)}
+  /* 用 label 直接点到文件框上：手机才走系统相册，而不是先经一层脚本再弹「文件」 */
+  label#uploadBtn{display:inline-block;cursor:pointer;font:inherit;
+    -webkit-tap-highlight-color:transparent;touch-action:manipulation}
+  #uploadInput{position:fixed;left:-40px;top:0;width:1px;height:1px;opacity:0;overflow:hidden}
   .btn:disabled{opacity:.45;cursor:not-allowed}
   .range{display:flex;align-items:center;gap:7px;color:var(--fg3);white-space:nowrap}
   .range input{width:90px;accent-color:var(--accent)}
@@ -170,6 +174,22 @@
     padding:7px 14px;font-size:12.5px;line-height:1.6;flex:none;display:block}
   #roTip b{color:#ffe6b8}
   body.ro #rescan{opacity:.45;cursor:not-allowed}
+  #dropHint{position:fixed;inset:52px 14px 40px;z-index:40;display:none;
+    align-items:center;justify-content:center;border:2px dashed var(--accent);
+    border-radius:14px;background:#1a6bff33;color:var(--fg);font-size:18px;
+    pointer-events:none}
+  #dropHint.on{display:flex}
+  #lightbox{position:fixed;inset:0;z-index:200;background:#000;display:none;flex-direction:column}
+  #lightbox.on{display:flex}
+  #lightbox .lbbar{display:flex;align-items:center;gap:8px;color:#fff;background:#000c;
+    padding:calc(8px + env(safe-area-inset-top)) 12px 8px}
+  #lightbox .lbt{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}
+  #lightbox .lbbar button{background:#ffffff18;color:#fff;border:1px solid #ffffff33;
+    border-radius:8px;padding:10px 14px;font-size:15px;min-height:44px}
+  #lbStage{flex:1;min-height:0;overflow:auto;display:flex;align-items:center;justify-content:center;
+    -webkit-overflow-scrolling:touch}
+  #lbStage img{max-width:100%;max-height:100%;object-fit:contain}
+  #lbStage .lberr{color:#ddd;padding:28px 22px;text-align:center;line-height:1.7;font-size:15px}
   .chip{background:#252b35;border:1px solid var(--line);color:var(--fg2);
     border-radius:20px;padding:3px 10px;font-size:11.5px;font-family:inherit;
     cursor:pointer;white-space:nowrap}
@@ -254,7 +274,7 @@
     #sortSel{order:4;flex:1 1 45%;min-width:0}
     /* 桌面才用得到的开关收起来，省地方（VLC 全屏/复用窗口、缩略图缩放） */
     .desk,.range{display:none}
-    #rootsBtn,#rescan,#selAll{order:5}
+    #rootsBtn,#rescan,#selAll,#uploadBtn{order:5}
     main{flex-direction:column}
     #scroller{padding:8px}
     /* 手机上一屏多看点：按屏宽算列数（390 宽约 3 列，平板约 4 列），
@@ -455,8 +475,13 @@
 
   <button class="btn" id="selAll" title="选中当前筛选出的全部文件（Ctrl+A）">☑ 全选</button>
   <button class="btn" id="rescan" title="重新扫描目录">⟳ 重新扫描</button>
+  <label class="btn primary" id="uploadBtn" for="uploadInput" style="display:none"
+    title="把图片、视频或 RAW 上传到当前选中的文件夹">⬆ 上传</label>
+  <input type="file" id="uploadInput" multiple tabindex="-1"
+    accept="image/*,video/*">
 </header>
 
+<div id="dropHint">松开即可上传</div>
 <main>
   <div id="scroller">
     <div class="grid" id="grid"></div>
@@ -684,8 +709,9 @@ const S = {
 };
 
 /* 局域网客户端：不管有没有口令，都不能让服务器那台电脑弹程序（VLC / 看图工具 / 选择框），
-   也不能移动文件 —— 这些动作的"落点"是服务器本机，别人点一下那边屏幕上就冒窗口。
-   远程能做的：浏览、搜索、在浏览器里看/播、下载原图原视频、改目录（带口令时）。 */
+   也不能移动 / 改名 —— 这些动作的"落点"是服务器本机，别人点一下那边屏幕上就冒窗口。
+   远程能做的：浏览、搜索、在浏览器里看/播、下载原图原视频、
+   把图片/视频/RAW 上传到当前文件夹（带口令时）、改目录（带口令时）。 */
 const isRemote = () => !!S.remote;
 function roBlock(what) {
   if (!S.readonly && !isRemote()) return false;
@@ -699,11 +725,14 @@ function roBlock(what) {
   return true;
 }
 function markRemoteUI() {
-  // 远程一律只能浏览器内播放/下载：把这些按钮换掉或藏起来
+  // 远程一律只能浏览器内播放/下载/上传：把会在服务器桌面弹窗口的按钮藏起来
   for (const id of ["selPlay", "selView", "selMove", "selRename", "selReveal", "selDecode", "rawDecodeAll"]) {
     const el = $(id);
     if (el) { el.style.display = "none"; }
   }
+  const up = $("uploadBtn");
+  if (up) up.style.display = "";
+  syncUploadBtn();
 }
 const ROTIP_KEY = "mb.rotip.v1";
 let roTipTimer = null;
@@ -721,7 +750,8 @@ function applyReadonly() {
   tip.id = "roTip";
   tip.style.display = "none";
   tip.innerHTML = isRemote()
-    ? "🔒 局域网模式：可以浏览、搜索、在浏览器里看图和播放、批量<b>下载原图/原视频</b>；"
+    ? "🔒 局域网模式：可以浏览、搜索、在浏览器里看图和播放、批量<b>下载原图/原视频</b>，"
+      + "也可以把图片 / 视频 / RAW <b>上传到当前文件夹</b>（要带口令）。"
       + "「打开原图 / VLC 播放 / 定位 / 移动文件」只在这台服务电脑上进行 —— 别的机器点了会在"
       + "那台电脑上弹窗口，所以这里禁掉了。"
     : "🔒 只读模式。";
@@ -1149,10 +1179,11 @@ function bindDetail(d) {
   };
   if ($i("dfetch")) $i("dfetch").onclick = () => openItems([d.id], "auto");
   if ($i("dnewtab")) $i("dnewtab").onclick = () => window.open(mediaURL(d.id), "_blank");
-  if ($i("dbig")) $i("dbig").onclick = () => {
-    const box = $i("dprev");
-    if (box) box.innerHTML = `<img src="${mediaURL(d.id)}" alt="">`;
-  };
+  if ($i("dbig")) $i("dbig").onclick = () => openBig(d);
+  if ($i("dprev") && isRemote() && d.kind !== "video") {
+    $i("dprev").style.cursor = "zoom-in";
+    $i("dprev").onclick = () => openBig(d);
+  }
   $i("dcopy").onclick = () => copyText(d.path, "路径已复制");
   $i("ddl").onclick = () => downloadItems([d.id]);
   if ($i("dthumb")) $i("dthumb").onclick = async () => {
@@ -1165,6 +1196,60 @@ function bindDetail(d) {
     const el = $i(id);
     if (el) el.onclick = () => copyText(id === "cpPath" ? d.path : d.path.replace(/\/[^/]*$/, ""), "已复制");
   }
+}
+
+function openBig(d) {
+  let lb = document.getElementById("lightbox");
+  if (!lb) {
+    lb = document.createElement("div");
+    lb.id = "lightbox";
+    lb.innerHTML = `<div class="lbbar">
+        <span class="lbt"></span>
+        <button type="button" id="lbZoom">放大</button>
+        <button type="button" id="lbClose">关闭</button>
+      </div>
+      <div id="lbStage"></div>`;
+    document.body.appendChild(lb);
+    lb.querySelector("#lbClose").onclick = closeBig;
+    lb.querySelector("#lbZoom").onclick = () => {
+      const img = lb.querySelector("img");
+      if (!img) return;
+      const on = img.classList.toggle("zoom");
+      lb.querySelector("#lbZoom").textContent = on ? "适应屏幕" : "放大";
+      if (on) {
+        const stage = document.getElementById("lbStage");
+        const w = Math.max(img.naturalWidth || 0, Math.round((stage.clientWidth || 1) * 2));
+        img.style.maxWidth = "none";
+        img.style.maxHeight = "none";
+        img.style.width = w + "px";
+      } else {
+        img.style.maxWidth = "";
+        img.style.maxHeight = "";
+        img.style.width = "";
+      }
+    };
+    document.getElementById("lbStage").addEventListener("click", (e) => {
+      if (e.target.id === "lbStage") closeBig();
+    });
+  }
+  const stage = document.getElementById("lbStage");
+  stage.innerHTML = `<img alt="" src="${mediaURL(d.id)}">`;
+  const img = stage.querySelector("img");
+  img.onerror = () => {
+    stage.innerHTML = `<p class="lberr">这张原图浏览器打不开。可以回到详情，用「新标签页打开原图」或「下载原件」。</p>`;
+  };
+  lb.querySelector(".lbt").textContent = d.name || "";
+  lb.querySelector("#lbZoom").textContent = "放大";
+  lb.classList.add("on");
+  document.body.style.overflow = "hidden";
+}
+function closeBig() {
+  const lb = document.getElementById("lightbox");
+  if (!lb || !lb.classList.contains("on")) return;
+  lb.classList.remove("on");
+  const stage = document.getElementById("lbStage");
+  if (stage) stage.innerHTML = "";
+  document.body.style.overflow = "";
 }
 
 function inlinePreview(d) {
@@ -1398,6 +1483,7 @@ $("dirSel").addEventListener("change", (e) => {
   const o = e.target.selectedOptions[0] || {};
   S.dir = e.target.value;
   S.root = o.dataset ? (o.dataset.root || "") : "";
+  syncUploadBtn();
   load(true);
 });
 $("sortSel").addEventListener("change", (e) => {
@@ -1427,6 +1513,150 @@ $("rescan").onclick = async () => {
     toast("扫描完成", "ok");
   } catch (e) { toast(e.message, "err"); }
 };
+
+/* ----------------------------------------- 非本机：上传到当前文件夹 */
+function uploadDest() {
+  // 多个素材目录又停在「全部文件夹」时，不知道该写进哪一个
+  if (!S.root && S.multi) return null;
+  const roots = S.roots || [];
+  const r = roots.find(x => x.key === S.root) || (S.root ? null : roots[0]);
+  const rootName = r ? r.name : "";
+  const label = S.dir ? (rootName ? rootName + " / " + S.dir : S.dir) : (rootName || "素材目录");
+  return { root: S.root || "", dir: S.dir || "", label };
+}
+const FILE_ACCEPT = "image/*,video/*,.jpg,.jpeg,.png,.gif,.webp,.heic,.heif,.avif,.tif,.tiff,.bmp,.mp4,.mov,.m4v,.avi,.mkv,.webm,.insv,.lrv,.m2ts,.mts,.raf,.cr2,.cr3,.nef,.arw,.dng,.orf,.rw2,.pef,.srw,.raw";
+function useAlbumPicker() {
+  // 手机 / 平板：只声明图片和视频，系统才会直接开相册。
+  // 带上 .raf 这类扩展名时，iOS / Android 会改弹「文件 / 文件夹」，又慢又不是相册。
+  const ua = navigator.userAgent || "";
+  if (/iPhone|iPad|iPod|Android/i.test(ua)) return true;
+  return window.matchMedia("(pointer: coarse)").matches;
+}
+function prepareUploadInput() {
+  const input = $("uploadInput");
+  if (!input) return;
+  input.accept = useAlbumPicker() ? "image/*,video/*" : FILE_ACCEPT;
+  input.removeAttribute("capture");
+  input.removeAttribute("webkitdirectory");
+  input.multiple = true;
+}
+function syncUploadBtn() {
+  const btn = $("uploadBtn");
+  if (!btn || btn.style.display === "none") return;
+  prepareUploadInput();
+  const dest = uploadDest();
+  btn.title = !dest
+    ? "先在上面选一个文件夹，再上传"
+    : (useAlbumPicker()
+        ? "从相册选择图片或视频，上传到「" + dest.label + "」"
+        : "上传图片 / 视频 / RAW 到「" + dest.label + "」");
+}
+function uploadOne(file, dest, onprogress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const q = new URLSearchParams({ root: dest.root, dir: dest.dir, name: file.name });
+    const t = new URLSearchParams(location.search).get("t");
+    if (t) q.set("t", t);
+    xhr.open("POST", "/api/upload?" + q.toString());
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && onprogress) onprogress(ev.loaded, ev.total);
+    };
+    xhr.onload = () => {
+      let j = {};
+      try { j = JSON.parse(xhr.responseText || "{}"); } catch (e) {}
+      if (xhr.status >= 200 && xhr.status < 300 && j.ok !== false) resolve(j);
+      else reject(new Error(j.error || ("上传失败 " + xhr.status)));
+    };
+    xhr.onerror = () => reject(new Error("网络中断，文件可能没传完"));
+    xhr.send(file);
+  });
+}
+function needUploadToken() {
+  toast("上传需要带口令的网址（在服务器那台电脑的启动终端里有打印）。", "err", 6000);
+}
+async function uploadFiles(list) {
+  if (!isRemote()) return;
+  if (S.readonly) return needUploadToken();
+  const dest = uploadDest();
+  if (!dest) return toast("先在上面的文件夹列表里选一个要放进去的目录", "err", 4500);
+  const files = [...list].filter(Boolean);
+  if (!files.length) return;
+  let ok = 0;
+  const failed = [];
+  jobShow("上传到 " + dest.label);
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    $("jobText").textContent = "（" + (i + 1) + "/" + files.length + "）" + f.name;
+    try {
+      await uploadOne(f, dest, (loaded, total) => {
+        const pct = total ? Math.round(loaded / total * 100) : 0;
+        $("jobPct").textContent = pct + "%";
+        $("jobBar").style.width = pct + "%";
+      });
+      ok++;
+    } catch (e) {
+      failed.push(f.name + "：" + e.message);
+    }
+  }
+  $("jobPct").textContent = "100%";
+  $("jobBar").style.width = "100%";
+  $("jobText").textContent = failed.length
+    ? "传好 " + ok + " 个，失败 " + failed.length + " 个"
+    : "已上传 " + ok + " 个，列表马上会刷新";
+  if (failed.length) toast(failed.slice(0, 3).join("\n"), "err", 7000);
+  else if (ok) toast("已上传 " + ok + " 个文件到「" + dest.label + "」", "ok", 3600);
+  setTimeout(jobHide, failed.length ? 6000 : 2200);
+}
+$("uploadBtn").addEventListener("click", (e) => {
+  // 不在这里 input.click()：手机上那一下会丢掉手势，相册弹得很慢，还容易变成文件选择。
+  // label 的默认行为会直接打开选择器；只有不该传的时候才拦住。
+  prepareUploadInput();
+  if (!isRemote()) { e.preventDefault(); return; }
+  if (S.readonly) { e.preventDefault(); needUploadToken(); return; }
+  if (!uploadDest()) {
+    e.preventDefault();
+    toast("先在上面的文件夹列表里选一个要放进去的目录", "err", 4500);
+  }
+});
+$("uploadInput").addEventListener("change", () => {
+  const files = $("uploadInput").files;
+  if (files && files.length) uploadFiles(files);
+  $("uploadInput").value = "";
+});
+let dropDepth = 0;
+function dragHasFiles(e) {
+  const types = e.dataTransfer && e.dataTransfer.types;
+  return types && [...types].includes("Files");
+}
+window.addEventListener("dragover", (e) => { if (isRemote() && !S.readonly) e.preventDefault(); });
+window.addEventListener("drop", (e) => { if (isRemote()) e.preventDefault(); });
+scroller.addEventListener("dragenter", (e) => {
+  if (!isRemote() || S.readonly || !dragHasFiles(e)) return;
+  dropDepth++;
+  const dest = uploadDest();
+  $("dropHint").textContent = dest
+    ? "松开，上传到「" + dest.label + "」"
+    : "先选一个文件夹，再把文件拖进来";
+  $("dropHint").classList.add("on");
+});
+scroller.addEventListener("dragover", (e) => {
+  if (!isRemote() || S.readonly) return;
+  e.preventDefault();
+});
+scroller.addEventListener("dragleave", () => {
+  dropDepth = Math.max(0, dropDepth - 1);
+  if (!dropDepth) $("dropHint").classList.remove("on");
+});
+scroller.addEventListener("drop", (e) => {
+  if (!isRemote()) return;
+  e.preventDefault();
+  dropDepth = 0;
+  $("dropHint").classList.remove("on");
+  if (S.readonly) return needUploadToken();
+  const files = [...(e.dataTransfer && e.dataTransfer.files || [])];
+  if (files.length) uploadFiles(files);
+});
 $("selAll").onclick = () => selectAllFiltered();
 $("selPlay").onclick = () => openItems(selectedIDs(true), "auto");
 $("selView").onclick = () => {
@@ -1561,6 +1791,7 @@ async function loadRoots(quiet) {
     S.suggestions = j.suggestions || [];
     S.cfgPath = j.config || "";
     renderRoots();
+    syncUploadBtn();
     return j;
   } catch (e) {
     if (!quiet) toast("读取目录失败：" + e.message, "err", 4000);
@@ -1893,6 +2124,8 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "/" && !typing) { e.preventDefault(); $("q").focus(); return; }
   if (e.key === "Escape") {
     if (typing) e.target.blur();
+    const lb = document.getElementById("lightbox");
+    if (lb && lb.classList.contains("on")) { closeBig(); return; }
     closeDetail(); clearSelection(); return;
   }
   if (typing) {

@@ -80,6 +80,73 @@ VIDEO_EXTS = {
 # 跟照片同名的"伴随文件"：改名时一起改，免得 .xmp/.dop 跟照片分了家
 SIDECAR_EXTS = {".xmp", ".dop", ".pp3", ".aae", ".thm", ".cos", ".wav"}
 
+def is_appledouble(name: str) -> bool:
+    """macOS 在 exFAT / FAT 上写的 AppleDouble 伴随文件（``._原名.ext``）。
+
+    只有几 KB，文件头是 ``Mac OS X``，扩展名却和原片一样。收进缩略图墙
+    既出不了图，也播不了，原片就在旁边（去掉开头的 ``._``）。
+    """
+    return name.startswith("._")
+
+
+# 非本机上传：单个文件的上限。再大的多半是传错了，先拦住，免得把盘写满。
+UPLOAD_MAX_BYTES = 16 * 1024 * 1024 * 1024
+
+
+def safe_upload_name(raw: str) -> str:
+    """远程上传用的文件名：只留最后一段，并且必须是图片 / 视频 / RAW。"""
+    name = (raw or "").replace("\\", "/").split("/")[-1].strip()
+    if not name or name in (".", ".."):
+        raise ValueError("文件名不能用")
+    if any(ord(c) < 32 for c in name) or any(c in name for c in '/\\:*?"<>|'):
+        raise ValueError("文件名里有不能用的字符")
+    if name.startswith(".") or is_appledouble(name):
+        raise ValueError("不接收隐藏文件，也不接收 ._ 伴随文件")
+    if len(name.encode("utf-8")) > 200:
+        raise ValueError("文件名太长了")
+    ext = Path(name).suffix.lower()
+    if ext not in IMAGE_EXTS and ext not in VIDEO_EXTS and ext not in RAW_EXTS:
+        raise ValueError("只接收图片、视频和 RAW，%s 不行" % (ext or "没有扩展名的文件"))
+    return name
+
+
+def upload_destination(lib, root_ident: str, rel_dir: str) -> tuple[int, Path]:
+    """把「根目录 key + 相对文件夹」收成一个已经存在、可写、且还在素材根里面的目录。"""
+    if root_ident and lib.remote_index(root_ident) >= 0:
+        raise ValueError("这是另一台服务器上的目录，文件只能上传到这台电脑的素材目录")
+    with lib.lock:
+        roots = list(lib.roots)
+    if not root_ident:
+        if len(roots) != 1:
+            raise ValueError("有多个素材目录，请先选一个文件夹再上传")
+        ri = 0
+    else:
+        ri = lib.root_index(root_ident)
+        if ri < 0 or ri >= len(roots):
+            raise ValueError("找不到这个素材目录")
+    root = roots[ri]
+    rel = (rel_dir or "").strip().replace("\\", "/").strip("/")
+    parts = [p for p in rel.split("/") if p] if rel else []
+    if any(p in (".", "..") or p.startswith(".") or p in SKIP_DIR_NAMES for p in parts):
+        raise ValueError("这个文件夹不能上传")
+    dest = root.joinpath(*parts) if parts else root
+    try:
+        dest = dest.resolve()
+        root_res = root.resolve()
+    except OSError as e:
+        raise ValueError("目标文件夹打不开：%s" % e) from e
+    try:
+        dest.relative_to(root_res)
+    except ValueError:
+        raise ValueError("目标文件夹不在素材目录里")
+    if not dest.is_dir():
+        raise ValueError("目标文件夹不存在：%s" % dest.name)
+    note = write_problem(dest)
+    if note:
+        raise ValueError(note)
+    return ri, dest
+
+
 # 明显不是媒体、但可能出现在素材目录里的东西
 SKIP_DIR_NAMES = {
     ".git", ".svn", ".hg", "__pycache__", "node_modules", "$RECYCLE.BIN",
@@ -2241,16 +2308,23 @@ class Library:
             dirnames[:] = sorted(d for d in dirnames
                                  if not d.startswith(".") and d not in SKIP_DIR_NAMES)
             for fn in sorted(filenames):
+                if is_appledouble(fn):
+                    continue
                 yield Path(dirpath) / fn
 
     def _iter_files_flat(self, root: Path):
         for e in sorted(os.scandir(root), key=lambda e: e.name):
+            if is_appledouble(e.name):
+                continue
             if e.is_file(follow_symlinks=False):
                 yield Path(e.path)
 
     def _collect(self, files, ri: int, found: dict, dirs: dict) -> None:
         root = self.roots[ri]
         for p in files:
+            # 再拦一层：上面两条遍历之外如果还有别的来源，也不要把伴随文件收进墙
+            if is_appledouble(p.name):
+                continue
             ext = p.suffix.lower()
             if ext in IMAGE_EXTS:
                 kind = "image"
@@ -3311,7 +3385,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._fix_utf8(v[0]) if v else default
 
         try:
-            if method == "POST" and path.startswith("/api/"):
+            # 上传的正文是文件本身，可能有好几个 GB，不能按 JSON 整段读进内存
+            is_upload = method == "POST" and path == "/api/upload"
+            if method == "POST" and path.startswith("/api/") and not is_upload:
                 body = self._body_json()
             else:
                 body = {}
@@ -3321,6 +3397,12 @@ class Handler(BaseHTTPRequestHandler):
             allowed, ro = self._access(path, qs)
             self._read_only = ro
             if not allowed:
+                if is_upload:
+                    # 正文还没读，这条连接不能再复用，否则下一个请求会读到半截文件
+                    self.close_connection = True
+                    return self._json({"ok": False, "code": "readonly",
+                                       "error": "上传需要带口令的网址"
+                                                "（启动时终端里打印了）。"}, 403)
                 if path in self.LOCAL_ONLY:
                     return self._json({"ok": False, "error": self.REMOTE_GUI_MSG,
                                        "code": "remote_no_local_gui"}, 403)
@@ -3365,6 +3447,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._api_rename(body)
             elif path == "/api/mkdir":
                 self._api_mkdir(body)
+            elif path == "/api/upload":
+                self._api_upload(qs)
             elif path == "/api/decode":
                 self._api_decode(body)
             elif path == "/api/job":
@@ -3671,6 +3755,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._err("文件不存在", 404)
         download = str(qs("dl", "")).lower() in ("1", "true", "yes")
         ctype = mimetypes.guess_type(path.name)[0] or ""
+        ctype = {
+            ".heic": "image/heic", ".heif": "image/heif",
+            ".avif": "image/avif", ".jxl": "image/jxl",
+        }.get(path.suffix.lower(), ctype)
         if not ctype or ctype == "application/octet-stream":
             ctype = VIDEO_MIME_FALLBACK.get(path.suffix.lower(), "application/octet-stream")
         if path.suffix.lower() == ".svg":
@@ -4258,6 +4346,68 @@ class Handler(BaseHTTPRequestHandler):
             return self._err("新建失败：%s" % os_error_text(e, newp))
         self._json({"ok": True, "path": str(newp), "name": name,
                     "message": "已新建文件夹 %s" % name})
+
+    def _api_upload(self, qs) -> None:
+        """非本机客户端上传一个多媒体文件到当前选中的素材文件夹。
+
+        正文就是文件字节（Content-Type 随意），目标写在查询参数里：
+        ``?root=<根目录 key>&dir=<相对路径>&name=<文件名>``。
+        带口令才能用；同名时自动改成「名字 (1).ext」，不覆盖原片。
+        """
+        try:
+            name = safe_upload_name(qs("name"))
+            ri, dest = upload_destination(APP.lib, qs("root"), qs("dir"))
+        except ValueError as e:
+            self.close_connection = True
+            return self._err(str(e))
+        try:
+            length = int(self.headers.get("Content-Length") or "-1")
+        except ValueError:
+            length = -1
+        if length <= 0:
+            self.close_connection = True
+            return self._err("没有收到文件内容")
+        if length > UPLOAD_MAX_BYTES:
+            self.close_connection = True
+            return self._err("单个文件不能超过 16GB")
+        tmp = dest / (".mb-upload-%s.part" % os.urandom(8).hex())
+        final: Path | None = None
+        renamed = False
+        try:
+            remaining = length
+            with open(tmp, "wb") as out:
+                while remaining > 0:
+                    chunk = self.rfile.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        raise OSError("连接中断，文件没传完")
+                    out.write(chunk)
+                    remaining -= len(chunk)
+            target = dest / name
+            if target.exists():
+                target = _unique_path(dest, name)
+                renamed = True
+            os.replace(tmp, target)
+            final = target
+        except Exception as e:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            self.close_connection = True
+            return self._err("上传失败：%s" % os_error_text(e, dest))
+        root = APP.lib.roots[ri]
+        try:
+            rel = str(final.relative_to(root))
+        except ValueError:
+            rel = final.name
+        log("上传 %s（%s）" % (final, human_size(length)))
+        self._rescan_async()
+        msg = "已上传 %s" % final.name
+        if renamed:
+            msg += "（同名文件已存在，自动改名）"
+        self._json({"ok": True, "message": msg, "name": final.name, "rel": rel,
+                    "id": APP.lib.item_id(ri, rel), "renamed": renamed,
+                    "size": length, "dir": str(final.parent)})
 
     def _api_rename(self, body) -> None:
         """重命名（本机执行）。RAW 配对与 .xmp/.dop 这类 sidecar 会跟着一起改。
