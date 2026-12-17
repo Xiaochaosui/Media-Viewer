@@ -2726,23 +2726,37 @@ class Library:
             items = list(self.items.values())
         counts: dict[tuple[int, str], dict] = {}
 
-        def bump(ri: int, root_name: str, d: str, kind: str) -> None:
+        # 封面优先级：图片 > RAW > 视频。同一类里按文件名取第一个。
+        cover_rank = {"image": 0, "raw": 1, "video": 2}
+
+        def bump(ri: int, root_name: str, d: str, it: dict) -> None:
+            kind = it["kind"] if it["kind"] in ("image", "video", "raw") else "image"
+            rank = cover_rank.get(it["kind"], 9)
+            cover_key = (rank, (it.get("name") or "").lower(), it.get("rel") or "")
             parts = [p for p in d.split("/") if p]
             names = [""] + [ "/".join(parts[:n]) for n in range(1, len(parts) + 1) ]
             for name in names:  # 目录自身 + 所有上级，各自累计
                 rec = counts.setdefault(
                     (ri, name),
                     {"dir": name, "root": self.root_keys[ri], "root_name": root_name,
-                     "total": 0, "image": 0, "video": 0, "raw": 0})
+                     "total": 0, "image": 0, "video": 0, "raw": 0,
+                     "cover": "", "cover_kind": ""})
                 rec["total"] += 1
                 rec[kind] += 1
+                if rank < 9:
+                    prev = rec.get("_cover_key")
+                    if prev is None or cover_key < prev:
+                        rec["_cover_key"] = cover_key
+                        rec["cover"] = it.get("id") or ""
+                        rec["cover_kind"] = it["kind"]
 
         for it in items:
             if it.get("paired_hidden") and not show_raw:
                 continue
-            bump(it["root"], it.get("root_name") or "", it["dir"],
-                 it["kind"] if it["kind"] in ("image", "video", "raw") else "image")
+            bump(it["root"], it.get("root_name") or "", it["dir"], it)
         out = list(counts.values())
+        for rec in out:
+            rec.pop("_cover_key", None)
         out.sort(key=lambda r: (r["root_name"], r["dir"]))
         return out
 
@@ -2980,7 +2994,7 @@ class App:
                  extra_roots: list[str] | None = None,
                  cli_roots: list[str] | None = None,
                  raw_app: str | None = None, raw_limit: int = 6,
-                 token: str = "", lan: bool = False):
+                 token: str = "", password: str = "", lan: bool = False):
         self.lib = lib
         self.launcher = launcher
         self.ui_path = ui_path
@@ -2999,7 +3013,8 @@ class App:
         self.cli_roots = list(cli_roots or [])
         self.raw_app = raw_app          # 外部 RAW 软件（有的话优先用它）
         self.raw_limit = raw_limit      # 一次最多解几张 RAW（每张要好几秒）
-        self.token = token              # 局域网里「打开/播放」这类会弹窗的动作需要它
+        self.token = token              # 连另一台媒体浏览器时用的口令
+        self.password = password        # 别人在网页里重命名 / 上传时输入的密码
         self.lan = lan                  # 是否绑定在 0.0.0.0
         self.jobs: dict[str, dict] = {}          # 长任务（移动/整理）进度表
         self.jobs_lock = threading.Lock()
@@ -3247,10 +3262,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
-        if getattr(self, "_set_token_cookie", False):
-            self.send_header("Set-Cookie",
-                             "mb_token=%s; Path=/; SameSite=Lax; Max-Age=31536000"
-                             % urllib.parse.quote(APP.token, safe=""))
+        # 以前把口令种进一年的 cookie。现在改成每次打开网页重新输入，
+        # 顺手把旧 cookie 清掉，避免已经打开过的浏览器一直免密。
+        self.send_header("Set-Cookie", "mb_token=; Path=/; Max-Age=0; SameSite=Lax")
         self.end_headers()
         if self.command != "HEAD":
             try:
@@ -3286,16 +3300,17 @@ class Handler(BaseHTTPRequestHandler):
             pass
         return s
 
-    # -- 访问控制（局域网只读；会弹窗/改配置的动作要 token） ----------------
+    # -- 访问控制（局域网默认可看；重命名 / 上传要当次输入的密码） ----------
     READ_ONLY = {
         "/", "/index.html", "/api/ping", "/api/list", "/api/dirs", "/api/stats",
         "/api/detail", "/api/thumb", "/api/media", "/api/roots", "/api/browse",
         "/api/play",
         "/api/download", "/api/zip", "/api/job",
+        "/api/auth",
     }
-    # 这些接口会在本机桌面上弹东西（VLC / 看图工具 / 文件夹选择框）或改本机文件，
-    # 局域网来的客户端一律不准用 —— 不是权限问题，是它们的效果落在这台电脑上，
-    # 别人点一下你的屏幕上就冒窗口。局域网只能「在浏览器里播」和「下载」。
+    # 这些接口会在本机桌面上弹东西（VLC / 看图工具 / 文件夹选择框），
+    # 或者把文件搬到别的目录。远程一律不准用：效果落在这台电脑的桌面上。
+    # 重命名不弹窗口，只改素材目录里的文件名，跟上传一样：远程带口令就能用。
     LOCAL_ONLY = {
         "/api/open",           # 弹 VLC / 看图工具
         "/api/reveal",         # 在本机文件管理器里定位
@@ -3303,7 +3318,6 @@ class Handler(BaseHTTPRequestHandler):
         "/api/move",           # 移动文件（一定在本机执行）
         "/api/mkdir",          # 在素材目录里新建文件夹
         "/api/decode",         # 批量解码 RAW（会在素材目录里写文件）
-        "/api/rename",         # 重命名（改的是素材目录里的文件名）
     }
     REMOTE_GUI_MSG = ("局域网客户端不能做这个：它会在服务器那台电脑上弹出 VLC / 看图工具，"
                       "或者改动素材目录里的文件。想看请在浏览器里播放，想存下来请用「下载」"
@@ -3338,28 +3352,26 @@ class Handler(BaseHTTPRequestHandler):
                 return urllib.parse.unquote(v)
         return ""
 
-    def _remote_token_ok(self, qs) -> bool:
-        tok = APP.token
-        if not tok:
+    def _given_password(self) -> str:
+        return (self.headers.get("X-MB-Password") or "").strip()
+
+    def _password_ok(self) -> bool:
+        secret = getattr(APP, "password", "") or ""
+        given = self._given_password()
+        if not secret or not given:
             return False
-        given = qs("t") or self._cookie("mb_token")
-        if not given:
-            return False
-        # 口令可能是中文，compare_digest 只吃 ASCII 的 str，统一转成 bytes 比
         try:
-            return hmac.compare_digest(given.encode("utf-8"), tok.encode("utf-8"))
+            return hmac.compare_digest(given.encode("utf-8"), secret.encode("utf-8"))
         except Exception:
             return False
 
     def _access(self, path: str, qs) -> tuple[bool, bool]:
-        """返回 (是否允许, 是否只读)。远程且没带 token 时只放行只读接口。"""
+        """返回 (是否允许, 是否只读)。远程没带本次密码时只放行只读接口。"""
         if self._client_local():
             return True, False
-        if path in self.LOCAL_ONLY:          # 不管有没有 token，远程都不许
+        if path in self.LOCAL_ONLY:          # 不管有没有密码，远程都不许
             return False, True
-        tok_ok = self._remote_token_ok(qs)
-        if tok_ok:
-            self._set_token_cookie = True
+        if self._password_ok():
             return True, False
         if path in self.READ_ONLY:
             return True, True
@@ -3392,7 +3404,6 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 body = {}
 
-            self._set_token_cookie = False
             self._read_only = False
             allowed, ro = self._access(path, qs)
             self._read_only = ro
@@ -3401,15 +3412,12 @@ class Handler(BaseHTTPRequestHandler):
                     # 正文还没读，这条连接不能再复用，否则下一个请求会读到半截文件
                     self.close_connection = True
                     return self._json({"ok": False, "code": "readonly",
-                                       "error": "上传需要带口令的网址"
-                                                "（启动时终端里打印了）。"}, 403)
+                                       "error": "上传需要密码。"}, 403)
                 if path in self.LOCAL_ONLY:
                     return self._json({"ok": False, "error": self.REMOTE_GUI_MSG,
                                        "code": "remote_no_local_gui"}, 403)
                 return self._json({"ok": False, "code": "readonly",
-                                   "error": "局域网访问只能浏览，不能「改目录」这类操作。"
-                                            "要完全控制，请用带 token 的网址"
-                                            "（启动时终端里打印了）。"}, 403)
+                                   "error": "要重命名或上传，请先输入密码。"}, 403)
 
             if path in ("/", "/index.html"):
                 self._serve_ui()
@@ -3462,6 +3470,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True, "message": "已开始重新扫描"})
             elif path == "/api/clear-cache":
                 self._api_clear_cache()
+            elif path == "/api/auth":
+                if self._client_local() or self._password_ok():
+                    self._json({"ok": True})
+                else:
+                    self._json({"ok": False, "code": "readonly", "error": "密码不对"}, 403)
             elif path == "/api/ping":
                 self._json({"ok": True, "version": VERSION,
                             "viewer": APP.viewer_name, "vlc": bool(VLC),
@@ -3470,7 +3483,7 @@ class Handler(BaseHTTPRequestHandler):
                             "raw_app": Path(APP.raw_app).name if APP.raw_app else "",
                             "remote": not self._client_local(),
                             "readonly": bool(getattr(self, "_read_only", False)),
-                            "has_token": bool(APP.token)})
+                            "has_password": bool(getattr(APP, "password", ""))})
             else:
                 self._err("未知路径 %s" % path, 404)
         except KeyError as e:
@@ -4745,6 +4758,7 @@ DEFAULT_CONFIG = {
     "watch": 20,
     "lan": False,
     "token": "",
+    "password": "",
     "open_browser": True,
 }
 
@@ -4998,6 +5012,8 @@ def main(argv: list[str] | None = None) -> int:
     token = str(choose(getattr(args, "token", None), "token") or "").strip()
     if lan and not token:
         token = hashlib.sha1(os.urandom(16)).hexdigest()[:10]
+    # 网页里重命名 / 上传要输入的密码。没单独配置时沿用口令，避免升级后谁都改不了。
+    password = str(cfg.get("password") or "").strip() or token
     open_browser = (not args.no_open) and bool(cfg.get("open_browser", True))
 
     global VLC, IMAGE_VIEWER, IMAGE_VIEWER_NAME
@@ -5070,7 +5086,7 @@ def main(argv: list[str] | None = None) -> int:
     ui_path = tool_dir / "ui.html"
     app = App(lib, launcher, ui_path, verbose=args.verbose, vlc_args=vlc_args,
               image_viewer=IMAGE_VIEWER, cfg_path=cfg_path,
-              raw_app=RAW_APP, raw_limit=raw_limit, token=token, lan=lan,
+              raw_app=RAW_APP, raw_limit=raw_limit, token=token, password=password, lan=lan,
               cfg_roots=cfg_roots_arg if base_src == "config" else None,
               extra_roots=extra_arg,
               cli_roots=[str(p) for p, s in zip(roots, root_sources) if s == "cli"])
@@ -5152,13 +5168,10 @@ def main(argv: list[str] | None = None) -> int:
                   % (ts_ips[0], port))
             for extra_ip in ts_ips[1:]:
                 print("             http://%s:%d/" % (extra_ip, port))
-        print("  别的机器 : 能浏览 / 搜索 / 在浏览器里播放（服务器实时转码）/ 批量下载原图原视频")
-        print("             不能在别的机器上弹本机程序（VLC、看图工具）或移动文件 ——")
-        print("             这些动作的落点是你这台电脑的桌面。")
-        print("  只读模式 : 想让别的机器「改目录 / 重新扫描」，用带口令的网址（口令 %s）：" % token)
-        for host_ip in (ips[:1] + ts_ips[:1]):
-            print("             http://%s:%d/?t=%s"
-                  % (host_ip, port, urllib.parse.quote(token, safe="")))
+        print("  别的机器 : 能浏览 / 搜索 / 在浏览器里播放 / 批量下载。")
+        print("             重命名和上传要在网页里输入密码（这次打开记住，关掉再开要重输）。")
+        print("             不能弹本机程序（VLC、看图工具）或移动文件。")
+        print("  密码     : %s   （改 config.json 的 password 后重启）" % password)
         if IS_MAC:
             print("  防火墙   : macOS 若开着防火墙，系统设置 → 网络 → 防火墙 → 选项里")
             print("             允许 Python 接受传入连接；首次运行时系统也会弹窗问一次。")

@@ -93,8 +93,14 @@
   @keyframes sp{to{transform:rotate(360deg)}}
   .bg{position:absolute;padding:2px 6px;border-radius:5px;font-size:11px;font-weight:600;
       background:rgba(0,0,0,.66);backdrop-filter:blur(3px);color:#fff;pointer-events:none}
-  .bg.tl{top:6px;left:6px}.bg.tr{top:6px;right:6px}.bg.br{bottom:6px;right:6px}
+  .bg.tl{top:6px;left:6px}.bg.tr{top:6px;right:6px}
+  .bg.br{bottom:6px;right:6px}.bg.bl{bottom:6px;left:6px}
+  .bg.bl2{bottom:28px;left:6px}
   .bg.k-video{background:rgba(44,123,229,.85)}
+  .bg.ar{font-variant-numeric:tabular-nums;letter-spacing:.2px;background:rgba(0,0,0,.72)}
+  .dprev .bg.ar{z-index:2}
+  #lightbox .lbar{opacity:.9;margin-left:8px;padding:3px 8px;border-radius:6px;
+    background:#ffffff22;font-size:12px;font-variant-numeric:tabular-nums;flex:none}
   /* RAW / RAW+JPG 角标：每张照片都有，所以平时压得很小很淡，鼠标移到卡片上才变清楚 */
   .bg.k-raw{background:rgba(240,163,60,.92);color:#241a06;
     padding:1px 5px;font-size:9.5px;line-height:1.5;letter-spacing:.2px;
@@ -111,6 +117,10 @@
   .card:hover .pick,.card.sel .pick{opacity:1}
   .card.sel .pick{background:var(--accent);border-color:var(--accent)}
   .card.cursor{outline:2px solid var(--accent);outline-offset:1px}
+  .card.folder .thumb{background:#1a2838}
+  .card.folder .thumb img{object-fit:cover}
+  .card.folder .ph{font-size:40px;color:#8fb4e8}
+  .card.folder .pick{display:none}
 
   /* ---------- 详情抽屉 ---------- */
   #drawer{
@@ -339,9 +349,16 @@
   }
 
   /* ：重命名弹窗（复用移动弹窗的外壳样式） */
-  #rnModal{position:fixed;inset:0;background:#000000a8;z-index:82;display:none;
+  #rnModal,#pwModal{position:fixed;inset:0;background:#000000a8;z-index:82;display:none;
     align-items:center;justify-content:center;padding:24px}
-  #rnModal.on{display:flex}
+  #rnModal.on,#pwModal.on{display:flex}
+  #pwModal{z-index:90}
+  #pwModal .mbox{width:min(420px,100%)}
+  #pwInput{width:100%;box-sizing:border-box;min-height:46px;font-size:16px;padding:9px 11px;
+    background:var(--bg3);border:1px solid var(--line);border-radius:8px;outline:none;
+    font-family:inherit;color:inherit}
+  #pwInput:focus{border-color:var(--accent)}
+  #pwErr{min-height:1.2em;color:#ff8d8d;margin-top:8px}
   .rnname{display:flex;gap:8px;align-items:center}
   .rnname input{flex:1 1 auto;min-width:0;padding:9px 11px;background:var(--bg3);
     border:1px solid var(--line);border-radius:8px;outline:none;font-size:14px;font-family:inherit}
@@ -414,7 +431,7 @@
      必须放在样式表最后：媒体查询写在前面时，后面的同名规则（同优先级）会把它盖掉。 */
   @media (max-width: 760px) {
     #rootsModal,#moveModal,#rnModal{padding:0;align-items:flex-end}
-    #rootsModal .mbox,#moveModal .mbox,#rnModal .mbox{width:100%;max-height:94vh;
+    #rootsModal .mbox,#moveModal .mbox,#rnModal .mbox,#pwModal .mbox{width:100%;max-height:94vh;
       border-radius:16px 16px 0 0}
     .rnmodes button{min-height:42px;padding:9px 15px}
     .rnname input{min-height:46px;font-size:16px}
@@ -627,7 +644,7 @@
           <label><input type="radio" name="rnconf" value="overwrite"> 覆盖</label>
         </div>
         <div class="mhint">
-          改名在<b>这台电脑</b>上执行（局域网客户端用不了）。扩展名不动；
+          改的是服务器上的文件名。扩展名不动；
           配对的 RAW（如 <code>.RAF</code>）和同名 <code>.xmp</code> 会一起改；
           缩略图缓存跟着搬，不用重新生成。改名后列表会自动刷新。
         </div>
@@ -637,6 +654,26 @@
       <span class="hint" id="rnHint"></span>
       <button class="btn" id="rnCancel">取消</button>
       <button class="btn primary" id="rnGo">✏️ 改名</button>
+    </div>
+  </div>
+</div>
+
+<div id="pwModal">
+  <div class="mbox">
+    <div class="mhead">
+      <div><b>输入密码</b></div>
+      <button class="x" id="pwClose" type="button" title="关闭">✕</button>
+    </div>
+    <div class="mbody">
+      <p class="mhint">重命名和上传要密码。这次打开网页会记住；关掉再进来，下次改名或上传时再输一次。</p>
+      <input id="pwInput" type="password" autocomplete="off" spellcheck="false"
+        placeholder="密码" enterkeyhint="done">
+      <div id="pwErr"></div>
+    </div>
+    <div class="mfoot">
+      <span class="hint"></span>
+      <button class="btn" id="pwCancel" type="button">取消</button>
+      <button class="btn primary" id="pwGo" type="button">确定</button>
     </div>
   </div>
 </div>
@@ -709,9 +746,9 @@ const S = {
 };
 
 /* 局域网客户端：不管有没有口令，都不能让服务器那台电脑弹程序（VLC / 看图工具 / 选择框），
-   也不能移动 / 改名 —— 这些动作的"落点"是服务器本机，别人点一下那边屏幕上就冒窗口。
+   也不能移动文件 —— 这些动作的落点是服务器桌面，别人点一下那边屏幕上就冒窗口。
    远程能做的：浏览、搜索、在浏览器里看/播、下载原图原视频、
-   把图片/视频/RAW 上传到当前文件夹（带口令时）、改目录（带口令时）。 */
+   上传和重命名（这次打开网页里输入一次密码，关掉再开要重新输入）。 */
 const isRemote = () => !!S.remote;
 function roBlock(what) {
   if (!S.readonly && !isRemote()) return false;
@@ -719,14 +756,13 @@ function roBlock(what) {
     toast(`局域网客户端不能${what}：这会在服务器那台电脑上弹程序。`
           + `想看请用「在浏览器中播放 / 查看」，想存下来请用「⬇ 下载」。`, "err", 6000);
   } else {
-    toast(`局域网只读：不能${what}。要用完整功能请用带口令的网址打开（启动终端里有打印）。`,
-          "err", 5000);
+    toast(`局域网只读：不能${what}。`, "err", 5000);
   }
   return true;
 }
 function markRemoteUI() {
   // 远程一律只能浏览器内播放/下载/上传：把会在服务器桌面弹窗口的按钮藏起来
-  for (const id of ["selPlay", "selView", "selMove", "selRename", "selReveal", "selDecode", "rawDecodeAll"]) {
+  for (const id of ["selPlay", "selView", "selMove", "selReveal", "selDecode", "rawDecodeAll"]) {
     const el = $(id);
     if (el) { el.style.display = "none"; }
   }
@@ -750,8 +786,9 @@ function applyReadonly() {
   tip.id = "roTip";
   tip.style.display = "none";
   tip.innerHTML = isRemote()
-    ? "🔒 局域网模式：可以浏览、搜索、在浏览器里看图和播放、批量<b>下载原图/原视频</b>，"
-      + "也可以把图片 / 视频 / RAW <b>上传到当前文件夹</b>（要带口令）。"
+    ? "🔒 局域网模式：可以浏览、搜索、在浏览器里看图和播放、批量<b>下载原图/原视频</b>。"
+      + "点<b>上传</b>或<b>重命名</b>时输入一次密码，这次打开会记住；关掉网页再进来要重新输入。"
+      + "重命名会连 RAW 配对和 .xmp 一起改。"
       + "「打开原图 / VLC 播放 / 定位 / 移动文件」只在这台服务电脑上进行 —— 别的机器点了会在"
       + "那台电脑上弹窗口，所以这里禁掉了。"
     : "🔒 只读模式。";
@@ -833,6 +870,31 @@ const fmtDur = (s) => {
 const thumbURL = (id) => `/api/thumb?id=${enc(id)}`;
 const mediaURL = (id, dl) => `/api/media?id=${enc(id)}${dl ? "&dl=1" : ""}`;
 
+function gcdInt(a, b) {
+  a = Math.abs(a | 0); b = Math.abs(b | 0);
+  while (b) { const t = a % b; a = b; b = t; }
+  return a || 1;
+}
+
+/* 用像素宽高算画面比例：接近 16:9 / 9:16 就归到这两类，其它用最简整数比 */
+function fmtAspect(w, h) {
+  w = Math.round(+w); h = Math.round(+h);
+  if (!(w > 0 && h > 0)) return "";
+  const r = w / h;
+  const near = (target) => Math.abs(r - target) <= Math.max(0.02, target * 0.025);
+  if (near(16 / 9)) return "16:9";
+  if (near(9 / 16)) return "9:16";
+  const g = gcdInt(w, h);
+  let a = w / g, b = h / g;
+  if (a <= 64 && b <= 64) return a + ":" + b;
+  // 传感器裁切等会得到很大的最简比：再贴一下常见比例，否则写成约分小数
+  const commons = [[3, 2], [2, 3], [4, 3], [3, 4], [5, 4], [4, 5], [1, 1], [5, 3], [3, 5], [21, 9], [9, 21]];
+  for (const [cw, ch] of commons) {
+    if (near(cw / ch)) return cw + ":" + ch;
+  }
+  return (Math.round(r * 100) / 100) + ":1";
+}
+
 function toast(msg, kind = "", ms = 2600) {
   const el = document.createElement("div");
   el.className = "toast " + kind; el.textContent = msg;
@@ -841,14 +903,92 @@ function toast(msg, kind = "", ms = 2600) {
     setTimeout(() => el.remove(), 320); }, ms);
 }
 
+const PASS_KEY = "mb.pass";          // 只活在这一次打开的标签页里，关掉就没了
+function savedPass() {
+  try { return sessionStorage.getItem(PASS_KEY) || ""; } catch (e) { return ""; }
+}
+function rememberPass(p) {
+  try { sessionStorage.setItem(PASS_KEY, p); } catch (e) {}
+}
+function forgetPass() {
+  try { sessionStorage.removeItem(PASS_KEY); } catch (e) {}
+}
+function authHeaders(extra) {
+  const headers = Object.assign({}, extra || {});
+  const p = savedPass();
+  if (p) headers["X-MB-Password"] = p;
+  return headers;
+}
 async function api(path, opts) {
+  opts = Object.assign({}, opts || {});
+  opts.headers = authHeaders(opts.headers);
   const r = await fetch(path, opts);
   const j = await r.json().catch(() => ({ ok: false, error: r.status + " " + r.statusText }));
+  if (j && j.code === "readonly") forgetPass();
   if (!r.ok || j.ok === false) throw new Error(j.error || ("请求失败 " + r.status));
   return j;
 }
 const post = (path, body) => api(path, {
   method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {})
+});
+
+let pwResolve = null;
+function askPassword() {
+  return new Promise((resolve) => {
+    pwResolve = resolve;
+    const err = $("pwErr");
+    if (err) err.textContent = "";
+    const input = $("pwInput");
+    if (input) input.value = "";
+    $("pwModal").classList.add("on");
+    setTimeout(() => { if (input) { input.focus(); } }, 40);
+  });
+}
+function closePassword(ok) {
+  $("pwModal").classList.remove("on");
+  const resolve = pwResolve;
+  pwResolve = null;
+  if (resolve) resolve(!!ok);
+}
+function markUnlocked() {
+  S.readonly = false;
+}
+async function submitPassword() {
+  const input = $("pwInput");
+  const p = (input && input.value) || "";
+  const err = $("pwErr");
+  if (!p) { if (err) err.textContent = "先输入密码"; return; }
+  try {
+    const r = await fetch("/api/auth", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-MB-Password": p },
+      body: "{}",
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) {
+      if (err) err.textContent = "密码不对";
+      if (input) { input.focus(); input.select(); }
+      return;
+    }
+    rememberPass(p);
+    markUnlocked();
+    closePassword(true);
+  } catch (e) {
+    if (err) err.textContent = "没对上，过一会儿再试";
+  }
+}
+async function ensurePassword() {
+  if (!isRemote()) return true;
+  if (savedPass()) return true;
+  return await askPassword();
+}
+$("pwClose").onclick = () => closePassword(false);
+$("pwCancel").onclick = () => closePassword(false);
+$("pwGo").onclick = () => submitPassword();
+$("pwModal").addEventListener("click", (e) => { if (e.target.id === "pwModal") closePassword(false); });
+$("pwInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); submitPassword(); }
+  if (e.key === "Escape") { e.preventDefault(); closePassword(false); }
 });
 
 /* ------------------------------------------------------------ 列表加载 */
@@ -859,11 +999,87 @@ function params(offset, limit) {
   });
 }
 
+function onAllFolders() {
+  // 「全部文件夹」：还没进任何一个子文件夹，也没在搜索
+  return !S.dir && !S.root && !S.q;
+}
+
+function folderCard(d) {
+  const el = document.createElement("article");
+  el.className = "card folder";
+  el.tabIndex = -1;
+  const name = d.dir.split("/").pop();
+  const bits = [];
+  if (d.image) bits.push(d.image + " 张图片");
+  if (d.video) bits.push(d.video + " 个视频");
+  if (d.raw) bits.push(d.raw + " 个 RAW");
+  if (S.multi && d.root_name) bits.push(d.root_name);
+  if (d.cover) el.dataset.cover = d.cover;
+  const badge = d.cover_kind === "video" ? `<div class="bg tl k-video">▶</div>` : "";
+  el.innerHTML = `
+    <div class="thumb"><span class="ph">📁</span>${badge}</div>
+    <div class="cap">
+      <span class="nm" title="${esc(d.dir)}">${esc(name)}</span>
+      <span class="sub">${esc(bits.join(" · ") || "空文件夹")}</span>
+    </div>`;
+  el.addEventListener("click", () => enterFolder(d.dir, d.root));
+  if (d.cover) lazyObserve(el, el.querySelector(".thumb"));
+  return el;
+}
+
+function enterFolder(dir, root) {
+  S.dir = dir || "";
+  S.root = root || "";
+  const sel = $("dirSel");
+  for (const o of sel.options) {
+    if (o.value === S.dir && (o.dataset.root || "") === S.root) { o.selected = true; break; }
+  }
+  syncUploadBtn();
+  closeDetail();
+  load(true);
+}
+
+async function renderFolders(seq) {
+  setState("busy", "加载中…");
+  const j = await api("/api/dirs" + (S.raw ? "?raw=1" : ""));
+  if (seq !== S.loadSeq) return;
+  const all = (j.dirs || []).filter(d => d.dir && !d.dir.includes("/"));
+  all.sort((a, b) => (a.root_name || "").localeCompare(b.root_name || "", "zh")
+    || a.dir.localeCompare(b.dir, "zh"));
+  grid.innerHTML = "";
+  S.items = [];
+  S.offset = all.length;
+  S.total = all.length;
+  S.done = true;
+  const frag = document.createDocumentFragment();
+  for (const d of all) frag.appendChild(folderCard(d));
+  grid.appendChild(frag);
+  $("empty").style.display = all.length ? "none" : "flex";
+  $("emptyText").textContent = "这里没有子文件夹";
+  renderStatus();
+  setState("ok", "就绪");
+}
+
 async function load(reset) {
   if (S.loading) { if (reset) S.loadQueued = true; return; }   // 别把重绘请求吞掉
   S.loading = true;
   const seq = ++S.loadSeq;
   if (reset) { S.offset = 0; S.done = false; grid.innerHTML = ""; S.items = []; S.cursor = -1; }
+  if (onAllFolders()) {
+    try {
+      await renderFolders(seq);
+    } catch (e) {
+      if (seq !== S.loadSeq) return;
+      setState("", "出错");
+      toast("加载失败：" + e.message, "err", 5000);
+    } finally {
+      if (seq === S.loadSeq) {
+        S.loading = false;
+        if (S.loadQueued) { S.loadQueued = false; load(true); }
+      }
+    }
+    return;
+  }
   setState("busy", "加载中…");
   try {
     const j = await api("/api/list?" + params(S.offset, S.limit));
@@ -902,12 +1118,16 @@ function card(it) {
     ? `<div class="bg tl k-video">▶ 视频</div>`
     : (it.kind === "raw" ? `<div class="bg tl k-raw">RAW</div>` : "");
   const rawBadge = it.raw ? `<div class="bg tl k-raw">RAW+JPG</div>` : "";
-  const netBadge = it.remote ? `<div class="bg bl k-net" title="来自远程服务器">🌐</div>` : "";
+  const aspect = fmtAspect(it.width, it.height);
+  const arBadge = aspect
+    ? `<div class="bg bl ar" title="${it.width}×${it.height}">${esc(aspect)}</div>` : "";
+  const netBadge = it.remote
+    ? `<div class="bg ${aspect ? "bl2" : "bl"} k-net" title="来自远程服务器">🌐</div>` : "";
   const dur = it.duration_text || fmtDur(it.duration);
   el.innerHTML = `
     <div class="thumb">
       <span class="ph">🖼</span>
-      ${kindBadge}${rawBadge}${netBadge}
+      ${kindBadge}${rawBadge}${arBadge}${netBadge}
       ${dur ? `<div class="bg br dur">${esc(dur)}</div>` : `<div class="bg br dur" hidden></div>`}
       <div class="pick">✓</div>
     </div>
@@ -931,6 +1151,8 @@ function card(it) {
 
 function subLine(it) {
   const p = [];
+  const ar = fmtAspect(it.width, it.height);
+  if (ar) p.push(ar);
   if (it.width && it.height) p.push(`${it.width}×${it.height}`);
   p.push(fmtSize(it.size));
   if (it.dir) p.push(it.dir);
@@ -943,7 +1165,8 @@ const io = new IntersectionObserver((entries) => {
     if (!e.isIntersecting) continue;
     io.unobserve(e.target);
     const el = e.target, thumb = el.querySelector(".thumb");
-    const id = el.dataset.id;
+    const id = el.dataset.cover || el.dataset.id;
+    if (!id || !thumb) return;
     const sp = document.createElement("div"); sp.className = "spin";
     thumb.appendChild(sp);
     const img = new Image();
@@ -1044,17 +1267,21 @@ window.closeDetail = closeDetail;
 function detailHTML(d) {
   const isVideo = d.kind === "video";
   const poster = thumbURL(d.id);
+  const aspect = fmtAspect(d.width, d.height);
+  const arMark = aspect
+    ? `<div class="bg bl ar" title="${d.width}×${d.height}">${esc(aspect)}</div>` : "";
   let prev;
   if (isVideo) {
     prev = `<div class="dprev" id="dprev">
       <img src="${poster}" alt="">
       <div class="bigplay" id="bigplay" title="用 ${vpName()} 播放"><span>▶</span></div>
+      ${arMark}
     </div>`;
   } else if (d.kind === "raw" && !d.paired_with) {
-    prev = `<div class="dprev" id="dprev"><img src="${poster}" alt=""></div>`;
+    prev = `<div class="dprev" id="dprev"><img src="${poster}" alt="">${arMark}</div>`;
   } else {
     prev = `<div class="dprev" id="dprev"><img src="${mediaURL(d.id)}" alt=""
-      onerror="this.src='${poster}'"></div>`;
+      onerror="this.src='${poster}'">${arMark}</div>`;
   }
   const rows = [];
   const add = (k, v, mono) => { if (v !== undefined && v !== null && v !== "")
@@ -1064,7 +1291,14 @@ function detailHTML(d) {
   add("类型", { video: "视频", image: "图片", raw: "RAW 原始文件" }[d.kind] || d.kind);
   add("大小", esc(fmtSize(d.size)) + ` <span style="color:var(--fg3)">(${d.size.toLocaleString()} 字节)</span>`);
   add("修改时间", esc(d.mtime_text));
-  if (d.width && d.height) add("尺寸", `${d.width} × ${d.height}` + (d.width >= d.height ? "（横）" : "（竖）"));
+  if (d.width && d.height) {
+    const orient = d.width >= d.height ? "横" : "竖";
+    add("尺寸", `${d.width} × ${d.height}`
+      + (aspect ? ` · <b>${esc(aspect)}</b>` : "")
+      + `（${orient}）`);
+  } else if (aspect) {
+    add("画面比例", esc(aspect));
+  }
   if (d.duration) add("时长", esc(fmtDur(d.duration)) + (d.fps_text ? ` · ${esc(d.fps_text)}` : ""));
   if (d.codec) add("视频编码", esc(d.codec));
   if (d.bit_rate_text) add("码率", esc(d.bit_rate_text));
@@ -1116,13 +1350,18 @@ function detailHTML(d) {
          <button class="btn ${d.has_raw ? "" : "primary"} wide" id="dview">🖼 ${d.has_raw ? "看 JPG" : "查看原图"}${viewerTag}</button>
          <button class="btn" id="dplay">▶ 用 ${vpName()} 打开</button>`;
   }
-  const localBtns = (isRemote() || isRemoteItem)
+  const renameBtn = isRemoteItem ? ""
+    : `<button class="btn" id="drename" title="重命名这个文件（RAW 配对与 .xmp 会一起改）">✏️ 重命名</button>`;
+  const localBtns = isRemoteItem
     ? `<button class="btn" id="dcopy">📋 复制路径</button>`
+    : isRemote()
+    ? `<button class="btn" id="dcopy">📋 复制路径</button>
+       ${renameBtn}`
     : `<button class="btn" id="dreveal">📁 定位</button>
        <button class="btn" id="dcopy">📋 复制路径</button>
        <button class="btn" id="dthumb" title="重新抽取缩略图（可修正黑帧封面）">🔄 刷新缩略图</button>
        <button class="btn" id="dmove">📦 移动到…</button>
-       <button class="btn" id="drename" title="重命名这个文件（RAW 配对与 .xmp 会一起改）">✏️ 重命名</button>`;
+       ${renameBtn}`;
   return `
   <div class="dhead">
     <div class="t" title="${esc(d.name)}">${esc(d.name)}</div>
@@ -1238,7 +1477,22 @@ function openBig(d) {
   img.onerror = () => {
     stage.innerHTML = `<p class="lberr">这张原图浏览器打不开。可以回到详情，用「新标签页打开原图」或「下载原件」。</p>`;
   };
-  lb.querySelector(".lbt").textContent = d.name || "";
+  const ar = fmtAspect(d.width, d.height);
+  const title = lb.querySelector(".lbt");
+  title.textContent = d.name || "";
+  let arEl = lb.querySelector(".lbar");
+  if (ar) {
+    if (!arEl) {
+      arEl = document.createElement("span");
+      arEl.className = "lbar";
+      title.insertAdjacentElement("afterend", arEl);
+    }
+    arEl.textContent = ar;
+    arEl.title = (d.width && d.height) ? `${d.width}×${d.height}` : "";
+    arEl.hidden = false;
+  } else if (arEl) {
+    arEl.hidden = true;
+  }
   lb.querySelector("#lbZoom").textContent = "放大";
   lb.classList.add("on");
   document.body.style.overflow = "hidden";
@@ -1256,10 +1510,13 @@ function inlinePreview(d) {
   const box = document.getElementById("dprev");
   if (!box) return;
   const id = d.id;
+  const ar = fmtAspect(d.width, d.height);
+  const arMark = ar
+    ? `<div class="bg bl ar" title="${d.width || ""}×${d.height || ""}">${esc(ar)}</div>` : "";
   const trURL = `/api/play?id=${enc(id)}`;
   const startTranscode = () => {
     box.innerHTML = `<video controls autoplay playsinline preload="metadata"
-        src="${trURL}"></video>`;
+        src="${trURL}"></video>${arMark}`;
     // 说明放在预览区外面：里面是 overflow:hidden 的定高容器，放进去会被裁掉
     const prev = box.parentElement && box.parentElement.querySelector(".note.trnote");
     if (prev) prev.remove();
@@ -1273,7 +1530,7 @@ function inlinePreview(d) {
   const codec = String(d.codec || "").toLowerCase();
   if (/hevc|h265|h\.265|hvc1/.test(codec) && !canPlayH265()) return startTranscode();
   box.innerHTML = `<video controls autoplay playsinline preload="metadata"
-      poster="${thumbURL(id)}" src="${mediaURL(id)}"></video>`;
+      poster="${thumbURL(id)}" src="${mediaURL(id)}"></video>${arMark}`;
   const v = box.querySelector("video");
   if (v) v.addEventListener("error", () => { if (!v.dataset.fell) { v.dataset.fell = "1"; startTranscode(); } });
   toast(isRemote()
@@ -1374,6 +1631,10 @@ function setState(kind, text) {
   $("stState").textContent = text;
 }
 function renderStatus() {
+  if (onAllFolders()) {
+    $("stCount").innerHTML = `共 <b>${S.total}</b> 个子文件夹`;
+    return;
+  }
   const parts = [`共 <b>${S.total}</b> 项`];
   if (S.items.length && S.items.length < S.total) parts.push(`已加载 ${S.items.length}`);
   if (S.kind) parts.push({ image: "图片", video: "视频", raw: "RAW" }[S.kind] || "");
@@ -1442,6 +1703,7 @@ async function waitScan(maxMs = 90000) {
 
 /* 保持滚动位置与已加载范围，重新拉一遍当前视图 */
 async function reloadSame() {
+  if (onAllFolders()) return load(true);
   const keep = scroller.scrollTop;
   const n = Math.max(S.items.length, S.limit);
   const seq = ++S.loadSeq;               // 让还在路上的 load() 结果作废，避免两边都往里塞
@@ -1555,16 +1817,17 @@ function uploadOne(file, dest, onprogress) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     const q = new URLSearchParams({ root: dest.root, dir: dest.dir, name: file.name });
-    const t = new URLSearchParams(location.search).get("t");
-    if (t) q.set("t", t);
     xhr.open("POST", "/api/upload?" + q.toString());
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    const pass = savedPass();
+    if (pass) xhr.setRequestHeader("X-MB-Password", pass);
     xhr.upload.onprogress = (ev) => {
       if (ev.lengthComputable && onprogress) onprogress(ev.loaded, ev.total);
     };
     xhr.onload = () => {
       let j = {};
       try { j = JSON.parse(xhr.responseText || "{}"); } catch (e) {}
+      if (xhr.status === 403 || j.code === "readonly") forgetPass();
       if (xhr.status >= 200 && xhr.status < 300 && j.ok !== false) resolve(j);
       else reject(new Error(j.error || ("上传失败 " + xhr.status)));
     };
@@ -1572,12 +1835,9 @@ function uploadOne(file, dest, onprogress) {
     xhr.send(file);
   });
 }
-function needUploadToken() {
-  toast("上传需要带口令的网址（在服务器那台电脑的启动终端里有打印）。", "err", 6000);
-}
 async function uploadFiles(list) {
   if (!isRemote()) return;
-  if (S.readonly) return needUploadToken();
+  if (!(await ensurePassword())) return;
   const dest = uploadDest();
   if (!dest) return toast("先在上面的文件夹列表里选一个要放进去的目录", "err", 4500);
   const files = [...list].filter(Boolean);
@@ -1608,15 +1868,19 @@ async function uploadFiles(list) {
   else if (ok) toast("已上传 " + ok + " 个文件到「" + dest.label + "」", "ok", 3600);
   setTimeout(jobHide, failed.length ? 6000 : 2200);
 }
-$("uploadBtn").addEventListener("click", (e) => {
+$("uploadBtn").addEventListener("click", async (e) => {
   // 不在这里 input.click()：手机上那一下会丢掉手势，相册弹得很慢，还容易变成文件选择。
   // label 的默认行为会直接打开选择器；只有不该传的时候才拦住。
   prepareUploadInput();
   if (!isRemote()) { e.preventDefault(); return; }
-  if (S.readonly) { e.preventDefault(); needUploadToken(); return; }
   if (!uploadDest()) {
     e.preventDefault();
     toast("先在上面的文件夹列表里选一个要放进去的目录", "err", 4500);
+    return;
+  }
+  if (!savedPass()) {
+    e.preventDefault();
+    if (await ensurePassword()) $("uploadInput").click();
   }
 });
 $("uploadInput").addEventListener("change", () => {
@@ -1629,10 +1893,10 @@ function dragHasFiles(e) {
   const types = e.dataTransfer && e.dataTransfer.types;
   return types && [...types].includes("Files");
 }
-window.addEventListener("dragover", (e) => { if (isRemote() && !S.readonly) e.preventDefault(); });
+window.addEventListener("dragover", (e) => { if (isRemote()) e.preventDefault(); });
 window.addEventListener("drop", (e) => { if (isRemote()) e.preventDefault(); });
 scroller.addEventListener("dragenter", (e) => {
-  if (!isRemote() || S.readonly || !dragHasFiles(e)) return;
+  if (!isRemote() || !dragHasFiles(e)) return;
   dropDepth++;
   const dest = uploadDest();
   $("dropHint").textContent = dest
@@ -1641,7 +1905,7 @@ scroller.addEventListener("dragenter", (e) => {
   $("dropHint").classList.add("on");
 });
 scroller.addEventListener("dragover", (e) => {
-  if (!isRemote() || S.readonly) return;
+  if (!isRemote()) return;
   e.preventDefault();
 });
 scroller.addEventListener("dragleave", () => {
@@ -1653,7 +1917,6 @@ scroller.addEventListener("drop", (e) => {
   e.preventDefault();
   dropDepth = 0;
   $("dropHint").classList.remove("on");
-  if (S.readonly) return needUploadToken();
   const files = [...(e.dataTransfer && e.dataTransfer.files || [])];
   if (files.length) uploadFiles(files);
 });
@@ -1719,6 +1982,7 @@ $("selCopy").onclick = () => {
 
 /* ----------------------------------------------------------- 全选/目录 */
 async function selectAllFiltered() {
+  if (onAllFolders()) return toast("先进入一个文件夹，再全选里面的文件");
   const CAP = 3000;
   try {
     S.selected.clear();
@@ -2172,8 +2436,8 @@ document.addEventListener("keydown", (e) => {
 /* ------------------------------------------------------------ 重命名 */
 const RN = { ids: [], single: false, mode: "affix", busy: false, timer: null, plan: null };
 
-function openRename(ids) {
-  if (roBlock("重命名文件")) return;
+async function openRename(ids) {
+  if (isRemote() && !(await ensurePassword())) return;
   const list = (ids || []).filter(Boolean);
   if (!list.length) return toast("先选一个（或几个）文件再点「重命名」", "err");
   const remote = list.filter(i => (itemOf(i) || {}).remote);
@@ -2346,7 +2610,7 @@ $("selRename").onclick = () => {
   if (savedRawView !== null) { S.rawPreferred = savedRawView === "1"; }
   $("rawViewChk").checked = S.rawPreferred;
   $("sortSel").addEventListener("change", () => localStorage.setItem("mb.sort", $("sortSel").value));
-  fetch("/api/ping").then(r => r.json()).then(j => {
+  fetch("/api/ping", { headers: authHeaders() }).then(r => r.json()).then(j => {
     $("ver").textContent = "v" + j.version;
     S.viewer = j.viewer || "";
     S.videoPlayer = j.video_player || "";      // 这台机器双击视频会用谁（VLC / QuickTime Player…）
@@ -2354,7 +2618,9 @@ $("selRename").onclick = () => {
       ["fsWrap", "oneWrap"].forEach(id => { const el = $(id); if (el) el.style.display = "none"; });
     }
     S.remote = !!j.remote;
+    if (savedPass() && j.readonly) forgetPass();   // 密码改过了，这次记住的作废
     S.readonly = !!j.readonly;
+    if (savedPass()) S.readonly = false;
     if (S.remote) { markRemoteUI(); applyReadonly(); }
     S.rawMode = j.raw || "";
     S.rawText = j.raw_text || "";
